@@ -1,10 +1,21 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><title>FlowX – Login code</title><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{font-family:system-ui,Arial,sans-serif;max-width:760px;margin:40px auto;padding:0 16px;line-height:1.6;color:#111;background:#fff}h1{font-size:28px}a{color:#0a7}code{background:#eee;padding:2px 6px;border-radius:4px;word-break:break-all}</style></head><body>
-<h1>FlowX Publisher login</h1><div id="out">Reading code…</div>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>FlowX – Login</title>
+<style>body{font-family:system-ui,Arial,sans-serif;max-width:760px;margin:40px auto;padding:0 16px;line-height:1.6;color:#f2f2f5;background:#0e0e14}code{background:#222;padding:2px 6px;border-radius:4px;word-break:break-all}a{color:#00e68c}</style></head><body>
+<h1>FlowX Publisher login</h1><div id="out">Connecting…</div>
 <script>
-const p=new URLSearchParams(location.search),c=p.get('code'),e=p.get('error');
-const o=document.getElementById('out');
-if(c){o.innerHTML='<p>Login successful. Copy this code back to the FlowX program:</p><p><code id="c"></code></p><button id="b">Copy</button>';
-document.getElementById('c').textContent=c;
-document.getElementById('b').onclick=()=>{navigator.clipboard.writeText(c);document.getElementById('b').textContent='Copied!'};}
-else{o.textContent='No code received'+(e?(': '+e+' – '+(p.get('error_description')||'')):'.');}
+const p = new URLSearchParams(location.search), c = p.get('code'), e = p.get('error');
+const o = document.getElementById('out');
+if (!c) {
+  o.textContent = 'No code received' + (e ? (': ' + e + ' – ' + (p.get('error_description') || '')) : '.');
+} else {
+  fetch('http://localhost:8765/api/code', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({code: c})})
+    .then(r => r.json()).then(d => {
+      if (d.error) throw new Error(d.error);
+      o.innerHTML = '<p>✅ TikTok account connected. Returning to FlowX Publisher…</p>';
+      setTimeout(() => location.href = 'publisher.html', 1200);
+    }).catch(err => {
+      o.innerHTML = '<p>Login successful. Copy this code back to the FlowX program:</p><p><code id="c"></code></p><button id="b">Copy</button>';
+      document.getElementById('c').textContent = c;
+      document.getElementById('b').onclick = () => { navigator.clipboard.writeText(c); document.getElementById('b').textContent = 'Copied!'; };
+    });
+}
 </script></body></html>

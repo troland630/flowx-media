@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FlowX Publisher</title>
+<style>
+:root{--bg:#0e0e14;--card:#181822;--line:#2a2a38;--text:#f2f2f5;--muted:#a0a0b0;--accent:#00e68c;--red:#fe2c55}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,Segoe UI,Arial,sans-serif;background:var(--bg);color:var(--text)}
+header{display:flex;align-items:center;gap:12px;padding:16px 24px;border-bottom:1px solid var(--line)}
+header b{font-size:20px}header span{color:var(--accent);font-weight:800}
+main{max-width:1040px;margin:24px auto;padding:0 16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px;margin-bottom:18px}
+button{font:inherit;border:0;border-radius:10px;padding:11px 18px;font-weight:700;cursor:pointer}
+.primary{background:var(--red);color:#fff}.primary:disabled{opacity:.4;cursor:not-allowed}
+.ghost{background:transparent;color:var(--muted);border:1px solid var(--line)}
+.row{display:flex;gap:20px;flex-wrap:wrap}
+.creator{display:flex;align-items:center;gap:12px}
+.creator img{width:48px;height:48px;border-radius:50%;background:#333}
+video{width:270px;height:480px;background:#000;border-radius:12px}
+.form{flex:1;min-width:300px;display:flex;flex-direction:column;gap:14px}
+label.t{font-size:13px;color:var(--muted);font-weight:600}
+textarea,select{width:100%;font:inherit;background:#101018;color:var(--text);border:1px solid var(--line);border-radius:10px;padding:10px}
+textarea{min-height:90px}
+.checks label{margin-right:18px}
+.note{font-size:13px;color:var(--muted)}
+.note a{color:var(--accent)}
+.list{display:flex;gap:10px;flex-wrap:wrap}
+.list button{background:#101018;color:var(--text);border:1px solid var(--line);font-weight:500;text-align:left;max-width:240px}
+.list button.sel{border-color:var(--red)}
+#msg{font-weight:700}
+.sub{padding-left:22px;display:flex;flex-direction:column;gap:6px}
+</style>
+</head>
+<body>
+<header><b>FlowX <span>Publisher</span></b><small class="note">Post FlowX Media videos to TikTok</small></header>
+<main>
+  <div class="card" id="offline" hidden>
+    <p>The FlowX Publisher app is not running on this computer. Start it with <code>py engine\publisher_server.py</code> and reload.</p>
+  </div>
+
+  <div class="card" id="login" hidden>
+    <h2>Connect your TikTok account</h2>
+    <p class="note">FlowX Publisher uploads your own finished videos to your own TikTok account.</p>
+    <button class="primary" id="btnLogin">Continue with TikTok</button>
+  </div>
+
+  <div id="app" hidden>
+    <div class="card creator">
+      <img id="avatar" alt="">
+      <div><div class="note">Posting to TikTok account</div><b id="nick"></b></div>
+      <div style="flex:1"></div>
+      <button class="ghost" id="btnLogout">Disconnect</button>
+    </div>
+
+    <div class="card">
+      <label class="t">1. Choose a video</label>
+      <div class="list" id="videos"></div>
+    </div>
+
+    <div class="card row">
+      <video id="preview" controls playsinline></video>
+      <div class="form">
+        <div>
+          <label class="t" for="title">Title</label>
+          <textarea id="title" maxlength="2200"></textarea>
+        </div>
+        <div>
+          <label class="t" for="privacy">Who can view this video</label>
+          <select id="privacy"><option value="" selected disabled>Select privacy…</option></select>
+        </div>
+        <div class="checks">
+          <label class="t">Allow users to</label><br>
+          <label><input type="checkbox" id="cComment"> Comment</label>
+          <label><input type="checkbox" id="cDuet"> Duet</label>
+          <label><input type="checkbox" id="cStitch"> Stitch</label>
+        </div>
+        <div>
+          <label><input type="checkbox" id="disclose"> <b>Disclose video content</b></label>
+          <div class="note">Turn on to disclose that this video promotes goods or services in exchange for something of value.</div>
+          <div class="sub" id="discloseOpts" hidden>
+            <label><input type="checkbox" id="yourBrand"> Your brand <span class="note">– you are promoting yourself or your own business</span></label>
+            <label><input type="checkbox" id="branded"> Branded content <span class="note">– you are promoting another brand or a third party</span></label>
+            <div class="note" id="discloseLabel"></div>
+          </div>
+        </div>
+        <div class="note" id="consent"></div>
+        <div><button class="primary" id="btnPost" disabled>Post to TikTok</button> <span id="msg"></span></div>
+      </div>
+    </div>
+  </div>
+</main>
+<script>
+const API = "http://localhost:8765";
+const $ = id => document.getElementById(id);
+let creator = null, current = null;
+
+async function api(path, body) {
+  const r = await fetch(API + path, body ? {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)} : {});
+  const d = await r.json();
+  if (d.error) throw new Error(d.error);
+  return d;
+}
+
+const PRIV = {PUBLIC_TO_EVERYONE: "Everyone", MUTUAL_FOLLOW_FRIENDS: "Friends", FOLLOWER_OF_CREATOR: "Followers", SELF_ONLY: "Only me"};
+
+async function load() {
+  let s;
+  try { s = await api("/api/status"); } catch (e) { $("offline").hidden = false; return; }
+  if (!s.connected) { $("login").hidden = false; return; }
+  creator = s.creator;
+  $("app").hidden = false;
+  $("nick").textContent = (creator.display_name || creator.creator_nickname) + (creator.creator_username ? "  (@" + creator.creator_username + ")" : "");
+  $("avatar").src = creator.creator_avatar_url || "";
+  const sel = $("privacy");
+  (creator.privacy_level_options || []).forEach(p => { const o = document.createElement("option"); o.value = p; o.textContent = PRIV[p] || p; sel.appendChild(o); });
+  $("cComment").disabled = !!creator.comment_disabled;
+  $("cDuet").disabled = !!creator.duet_disabled;
+  $("cStitch").disabled = !!creator.stitch_disabled;
+  const box = $("videos");
+  s.videos.forEach(v => {
+    const b = document.createElement("button");
+    b.textContent = v.title;
+    b.onclick = () => pick(v, b);
+    box.appendChild(b);
+  });
+  if (s.videos[0]) pick(s.videos[0], box.firstChild);
+  update();
+}
+
+function pick(v, btn) {
+  current = v;
+  document.querySelectorAll(".list button").forEach(b => b.classList.remove("sel"));
+  btn.classList.add("sel");
+  $("preview").src = API + "/api/video?id=" + encodeURIComponent(v.id);
+  $("title").value = v.caption;
+  update();
+}
+
+function update() {
+  const d = $("disclose").checked, yb = $("yourBrand").checked, bc = $("branded").checked;
+  $("discloseOpts").hidden = !d;
+  const sel = $("privacy"), only = [...sel.options].find(o => o.value === "SELF_ONLY");
+  if (only) { only.disabled = bc; only.textContent = bc ? "Only me (branded content can't be private)" : "Only me"; if (bc && sel.value === "SELF_ONLY") sel.value = ""; }
+  $("discloseLabel").textContent = bc ? "Your video will be labeled as \"Paid partnership\"." : (yb ? "Your video will be labeled as \"Promotional content\"." : "");
+  const music = 'By posting, you agree to TikTok\'s <a href="https://www.tiktok.com/legal/page/global/music-usage-confirmation/en" target="_blank">Music Usage Confirmation</a>';
+  $("consent").innerHTML = bc ? music.replace("By posting, you agree to TikTok's", "By posting, you agree to TikTok's <a href=\"https://www.tiktok.com/legal/page/global/bc-policy/en\" target=\"_blank\">Branded Content Policy</a> and") : music + ".";
+  const ok = current && sel.value && (!d || yb || bc);
+  $("btnPost").disabled = !ok;
+  $("btnPost").title = d && !yb && !bc ? "You need to indicate if your content promotes yourself, a third party, or both." : "";
+}
+
+["privacy", "disclose", "yourBrand", "branded"].forEach(id => $(id).addEventListener("change", update));
+
+$("btnLogin").onclick = async () => { const d = await api("/api/login_url"); location.href = d.url; };
+$("btnLogout").onclick = async () => { await api("/api/logout", {}); location.reload(); };
+$("btnPost").onclick = async () => {
+  $("btnPost").disabled = true;
+  $("msg").textContent = "Uploading…";
+  try {
+    const r = await api("/api/post", {video: current.id, title: $("title").value, privacy_level: $("privacy").value,
+      allow_comment: $("cComment").checked, allow_duet: $("cDuet").checked, allow_stitch: $("cStitch").checked,
+      your_brand: $("disclose").checked && $("yourBrand").checked, branded: $("disclose").checked && $("branded").checked});
+    $("msg").textContent = "Uploaded. TikTok is processing your video, it may take a few minutes to appear on your profile.";
+    for (let i = 0; i < 40; i++) {
+      await new Promise(res => setTimeout(res, 4000));
+      const st = await api("/api/publish_status?id=" + encodeURIComponent(r.publish_id));
+      if (st.status === "PUBLISH_COMPLETE") { $("msg").textContent = "✅ Posted to TikTok!"; break; }
+      if (st.status === "FAILED") { $("msg").textContent = "❌ Failed: " + (st.fail_reason || ""); break; }
+    }
+  } catch (e) { $("msg").textContent = "❌ " + e.message; $("btnPost").disabled = false; }
+};
+load();
+</script>
+</body>
+</html>
