@@ -1,0 +1,148 @@
+"""Upload finished Top 5 videos to YouTube Shorts (official YouTube Data API v3, free).
+
+First run opens a browser window: log in with the FlowX Google account once.
+The login is saved to engine/config/youtube_token.json.
+
+Examples:
+  py engine\\publish_youtube.py --login                 (only log in / test the connection)
+  py engine\\publish_youtube.py --count 3               (upload the 3 oldest QA-passed videos, any topic)
+  py engine\\publish_youtube.py --count 2 --topic fails
+  py engine\\publish_youtube.py --count 1 --privacy private
+
+Only videos whose .json has qa.passed == true and no youtube upload yet are uploaded.
+The upload result (video id, url, time) is written back into the video's .json.
+
+Note: Google locks uploads from NEW, unaudited API projects to "private".
+After the YouTube API audit is approved, uploads become public as requested.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from common import DIRS, ENGINE_DIR, load_config  # noqa: E402
+
+from google.auth.transport.requests import Request  # noqa: E402
+from google.oauth2.credentials import Credentials  # noqa: E402
+from google_auth_oauthlib.flow import InstalledAppFlow  # noqa: E402
+from googleapiclient.discovery import build  # noqa: E402
+from googleapiclient.errors import HttpError  # noqa: E402
+from googleapiclient.http import MediaFileUpload  # noqa: E402
+
+SCOPES = ["https://www.googleapis.com/auth/youtube.upload", "https://www.googleapis.com/auth/youtube.readonly"]
+SECRET = ENGINE_DIR / "config" / "youtube_client_secret.json"
+TOKEN = ENGINE_DIR / "config" / "youtube_token.json"
+CATEGORY_COMEDY = "23"
+CATEGORY_SPORTS = "17"
+
+
+def get_service():
+    creds = None
+    if TOKEN.exists():
+        creds = Credentials.from_authorized_user_file(str(TOKEN), SCOPES)
+    if not creds or not creds.valid:
+        if creds and creds.expired and creds.refresh_token:
+            try:
+                creds.refresh(Request())
+            except Exception:  # noqa: BLE001  (token expired / revoked -> log in again)
+                creds = None
+        if not creds or not creds.valid:
+            if not SECRET.exists():
+                sys.exit(f"Missing {SECRET}")
+            flow = InstalledAppFlow.from_client_secrets_file(str(SECRET), SCOPES)
+            print("A browser window opens: log in with the FlowX Google account and allow access.")
+            creds = flow.run_local_server(port=0, open_browser=True)
+        TOKEN.write_text(creds.to_json(), encoding="utf-8")
+    return build("youtube", "v3", credentials=creds)
+
+
+def pending_videos(topic: str | None) -> list[Path]:
+    cfg = load_config()
+    topics = [topic] if topic else list(cfg["topics"])
+    out = []
+    for t in topics:
+        folder = DIRS["ready"] / t
+        if not folder.exists():
+            continue
+        for v in folder.glob("*.mp4"):
+            meta_p = v.with_suffix(".json")
+            if not meta_p.exists():
+                continue
+            meta = json.loads(meta_p.read_text(encoding="utf-8-sig"))
+            if (meta.get("qa") or {}).get("passed") and not (meta.get("published") or {}).get("youtube"):
+                out.append(v)
+    return sorted(out, key=lambda p: p.stat().st_mtime)
+
+
+def upload(yt, video: Path, privacy: str) -> dict:
+    meta_p = video.with_suffix(".json")
+    meta = json.loads(meta_p.read_text(encoding="utf-8-sig"))
+    tags = [h.lstrip("#") for h in meta.get("hashtags", [])]
+    title = meta["title"]
+    if "#shorts" not in title.lower():
+        title = f"{title} #shorts"
+    description = meta.get("description", "") + "\n\n" + " ".join(meta.get("hashtags", []))
+    body = {
+        "snippet": {
+            "title": title[:100],
+            "description": description[:4900],
+            "tags": tags[:30],
+            "categoryId": CATEGORY_SPORTS if meta.get("topic") == "football" else CATEGORY_COMEDY,
+            "defaultLanguage": "en",
+            "defaultAudioLanguage": "en",
+        },
+        "status": {"privacyStatus": privacy, "selfDeclaredMadeForKids": False},
+    }
+    media = MediaFileUpload(str(video), mimetype="video/mp4", chunksize=8 * 1024 * 1024, resumable=True)
+    req = yt.videos().insert(part="snippet,status", body=body, media_body=media)
+    resp = None
+    while resp is None:
+        status, resp = req.next_chunk()
+        if status:
+            print(f"  {int(status.progress() * 100)}%", end="\r")
+    result = {"id": resp["id"], "url": f"https://youtube.com/shorts/{resp['id']}",
+              "privacy_requested": privacy, "privacy_actual": resp.get("status", {}).get("privacyStatus"),
+              "uploaded": time.strftime("%Y-%m-%d %H:%M")}
+    meta.setdefault("published", {})["youtube"] = result
+    meta_p.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    return result
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Upload Top 5 videos to YouTube Shorts")
+    ap.add_argument("--login", action="store_true", help="only log in and show the channel")
+    ap.add_argument("--count", type=int, default=1)
+    ap.add_argument("--topic")
+    ap.add_argument("--privacy", default="public", choices=["public", "unlisted", "private"])
+    args = ap.parse_args()
+
+    yt = get_service()
+    ch = yt.channels().list(part="snippet,statistics", mine=True).execute()
+    if ch.get("items"):
+        c = ch["items"][0]
+        print(f"Connected to channel: {c['snippet']['title']} ({c['statistics'].get('subscriberCount', '?')} subs)")
+    if args.login:
+        return
+
+    vids = pending_videos(args.topic)[: args.count]
+    if not vids:
+        print("Nothing to upload (no QA-passed videos waiting).")
+        return
+    for v in vids:
+        print(f"Uploading {v.name} ...")
+        try:
+            r = upload(yt, v, args.privacy)
+            print(f"  done: {r['url']}  (privacy: {r['privacy_actual']})")
+        except HttpError as e:
+            print(f"  failed: {e}")
+            if "quotaExceeded" in str(e) or "uploadLimitExceeded" in str(e):
+                print("  Daily YouTube limit reached, try again tomorrow.")
+                break
+
+
+if __name__ == "__main__":
+    main()
